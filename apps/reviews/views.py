@@ -1,20 +1,31 @@
 import logging
+import os
 import threading
 from decimal import Decimal
+from email.utils import parseaddr
 
 from django.conf import settings
-from django.core.mail import send_mail
 from django.db.models import Avg, Count
-from rest_framework import generics, mixins, permissions, status, viewsets
+from rest_framework import generics, mixins, permissions, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from apps.core.permissions import IsPlatformAdmin
+from apps.notifications.models import Notification
+from apps.notifications.services import notify, send_raw_email
 
 from .models import ContactMessage, Report, Review
 from .serializers import ContactMessageSerializer, ReportSerializer, ReviewSerializer
 
 logger = logging.getLogger(__name__)
+
+
+def _support_inbox():
+    return (
+        os.environ.get("SUPPORT_EMAIL", "").strip()
+        or parseaddr(getattr(settings, "DEFAULT_FROM_EMAIL", ""))[1]
+        or getattr(settings, "EMAIL_HOST_USER", "").strip()
+    )
 
 
 def _refresh_org_rating(organization):
@@ -75,7 +86,43 @@ class ReportViewSet(
         return [IsPlatformAdmin()]
 
     def perform_create(self, serializer):
-        serializer.save(reporter=self.request.user, status=Report.Status.PENDING)
+        report = serializer.save(reporter=self.request.user, status=Report.Status.PENDING)
+
+        notify(
+            self.request.user,
+            Notification.Kind.SYSTEM,
+            "Report received",
+            (
+                f"We received your report regarding {report.target_name or report.target_id} "
+                f"({report.reason}). Our Trust & Safety team will review it shortly."
+            ),
+            {"report_id": report.pk, "type": "report"},
+        )
+
+        inbox = _support_inbox()
+        if inbox and getattr(settings, "EMAIL_NOTIFICATIONS_ENABLED", False):
+            def _send():
+                try:
+                    send_raw_email(
+                        to_email=inbox,
+                        to_name="QueueLess Trust & Safety",
+                        subject=f"[Report #{report.pk}] {report.target_type}: {report.reason}",
+                        title=f"New Safety Report #{report.pk}",
+                        body=(
+                            f"Reporter: {self.request.user.full_name} ({self.request.user.email})\n"
+                            f"Target Type: {report.target_type}\n"
+                            f"Target ID: {report.target_id}\n"
+                            f"Target Name: {report.target_name or 'N/A'}\n"
+                            f"Reason: {report.reason}\n\n"
+                            f"Details:\n{report.details}"
+                        ),
+                        reply_to_email=self.request.user.email,
+                        reply_to_name=self.request.user.full_name,
+                    )
+                except Exception:
+                    logger.exception("Failed to email report #%s", report.pk)
+
+            threading.Thread(target=_send, daemon=True).start()
 
 
 class ContactCreateView(generics.CreateAPIView):
@@ -85,22 +132,35 @@ class ContactCreateView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         contact = serializer.save()
-        if getattr(settings, "EMAIL_NOTIFICATIONS_ENABLED", False) and getattr(
-            settings, "EMAIL_HOST_USER", ""
-        ).strip():
+        inbox = _support_inbox()
+        if getattr(settings, "EMAIL_NOTIFICATIONS_ENABLED", False):
             def _send():
                 try:
-                    send_mail(
-                        subject=f"QueueLess Contact: {contact.subject}",
-                        message=(
-                            f"From: {contact.name} <{contact.email}>\n\n"
-                            f"{contact.message}"
+                    if inbox:
+                        send_raw_email(
+                            to_email=inbox,
+                            to_name="QueueLess Support",
+                            subject=f"[Contact] {contact.subject}",
+                            title=f"New Contact Message: {contact.subject}",
+                            body=(
+                                f"From: {contact.name} <{contact.email}>\n"
+                                f"Subject: {contact.subject}\n\n"
+                                f"{contact.message}"
+                            ),
+                            reply_to_email=contact.email,
+                            reply_to_name=contact.name,
+                        )
+                    send_raw_email(
+                        to_email=contact.email,
+                        to_name=contact.name,
+                        subject="QueueLess: We received your message",
+                        title="We received your message",
+                        body=(
+                            f"Thanks for reaching out about \"{contact.subject}\". "
+                            "Our support team has received your message and will reply shortly."
                         ),
-                        from_email=settings.DEFAULT_FROM_EMAIL,
-                        recipient_list=[settings.EMAIL_HOST_USER],
-                        fail_silently=True,
                     )
                 except Exception:
-                    logger.exception("Failed to forward contact email #%s", contact.pk)
+                    logger.exception("Failed to send contact emails #%s", contact.pk)
 
             threading.Thread(target=_send, daemon=True).start()

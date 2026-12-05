@@ -114,6 +114,14 @@ class Organization(TimeStampedModel):
     auto_confirm = models.BooleanField(default=True)
     accepts_walk_ins = models.BooleanField(default=True, help_text="Enables digital queue.")
 
+    worker_selection_fee = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text="Extra fee charged when a customer chooses a specific specialist.",
+    )
+
     # Rating metrics
     rating_avg = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("5.00"))
     rating_count = models.PositiveIntegerField(default=1)
@@ -365,7 +373,9 @@ class Conversation(TimeStampedModel):
 class ChatMessage(TimeStampedModel):
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="messages")
     sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_messages")
-    text = models.TextField()
+    text = models.TextField(blank=True)
+    attachment_url = models.URLField(blank=True)
+    attachment_name = models.CharField(max_length=255, blank=True)
     is_read = models.BooleanField(default=False)
 
     class Meta:

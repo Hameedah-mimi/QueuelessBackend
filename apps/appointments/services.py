@@ -1,5 +1,6 @@
 """Booking logic. Views stay thin; every rule about who may book, when, and what changes lives here."""
 from datetime import timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
@@ -11,7 +12,7 @@ from apps.notifications.services import notify
 from apps.organizations.models import Worker
 
 from . import engine, state
-from .models import Appointment, AppointmentStatusHistory
+from .models import Appointment, AppointmentMessage, AppointmentStatusHistory
 
 PAST_TENSE = {
     "confirm": "confirmed", "reject": "rejected", "check_in": "checked in", "start": "started",
@@ -162,10 +163,25 @@ def book_appointment(*, customer, service, start_at, worker=None, notes=""):
     if _customer_overlap(customer, start_at, end_at):
         raise DomainError("You already have an appointment at this time.", code="customer_overlap", status_code=409)
 
+    selection_fee = (
+        (org.worker_selection_fee or Decimal("0.00"))
+        if worker is not None
+        else Decimal("0.00")
+    )
+    total_price = service.price + selection_fee
     status = state.CONFIRMED if org.auto_confirm else state.PENDING
     appointment = Appointment.objects.create(
-        customer=customer, organization=org, service=service, worker=chosen, start_at=start_at, end_at=end_at,
-        status=status, notes=notes, price=service.price, duration_minutes=service.duration_minutes,
+        customer=customer,
+        organization=org,
+        service=service,
+        worker=chosen,
+        start_at=start_at,
+        end_at=end_at,
+        status=status,
+        notes=notes,
+        price=total_price,
+        worker_selection_fee=selection_fee,
+        duration_minutes=service.duration_minutes,
     )
     _log(appointment, "", status, customer, "Booked by customer")
 
@@ -298,3 +314,89 @@ def reschedule_appointment(appointment_id, actor, new_start, *, new_worker=None,
         notify(appointment.customer, Notification.Kind.BOOKING, "Appointment rescheduled",
                f"{org.name} moved your {service.name} appointment from {old_when} to {new_when}.", {"appointment_id": appointment.pk})
     return appointment
+
+# ------------------------------------------------------------------ chat & reminders
+@transaction.atomic
+def send_appointment_message(appointment_id, sender, body):
+    text = (body or "").strip()
+    if not text:
+        raise DomainError("Message cannot be empty.", code="empty_message")
+
+    appointment = Appointment.objects.select_related(
+        "organization__owner", "worker__user", "customer", "service"
+    ).get(pk=appointment_id)
+
+    role = resolve_role(appointment, sender)
+    if role is None:
+        raise DomainError("Appointment not found.", code="not_found", status_code=404)
+
+    msg = AppointmentMessage.objects.create(
+        appointment=appointment,
+        sender=sender,
+        body=text,
+    )
+    preview = text if len(text) <= 120 else f"{text[:117]}..."
+    payload = {"appointment_id": appointment.pk, "type": "chat"}
+
+    if role == "customer":
+        sender_name = sender.full_name or "Customer"
+        _notify_all(
+            _staff_recipients(appointment),
+            f"New message from {sender_name}",
+            f"{appointment.service.name}: {preview}",
+            appointment,
+            kind=Notification.Kind.MESSAGE,
+        )
+    else:
+        notify(
+            appointment.customer,
+            Notification.Kind.MESSAGE,
+            f"New message from {appointment.organization.name}",
+            f"{appointment.service.name}: {preview}",
+            payload,
+        )
+    return msg
+
+
+def send_upcoming_reminders(minutes_ahead=60):
+    now = timezone.now()
+    window_end = now + timedelta(minutes=minutes_ahead)
+    upcoming = list(
+        Appointment.objects.select_related(
+            "customer", "organization", "service", "worker__user"
+        ).filter(
+            status__in=[state.CONFIRMED, state.RESCHEDULED],
+            reminder_sent_at__isnull=True,
+            start_at__gt=now,
+            start_at__lte=window_end,
+        )
+    )
+
+    sent_count = 0
+    for apt in upcoming:
+        with transaction.atomic():
+            claimed = Appointment.objects.filter(
+                pk=apt.pk, reminder_sent_at__isnull=True
+            ).update(reminder_sent_at=now)
+            if not claimed:
+                continue
+
+            when = _when(apt)
+            notify(
+                apt.customer,
+                Notification.Kind.REMINDER,
+                "Appointment coming up soon",
+                f"Reminder: {apt.service.name} at {apt.organization.name} starts at {when}.",
+                {"appointment_id": apt.pk, "type": "reminder"},
+            )
+            if apt.worker_id and apt.worker.user_id:
+                notify(
+                    apt.worker.user,
+                    Notification.Kind.REMINDER,
+                    "Upcoming appointment",
+                    f"{apt.customer.full_name or 'A client'} is booked for {apt.service.name} at {when}.",
+                    {"appointment_id": apt.pk, "type": "reminder"},
+                )
+            sent_count += 1
+
+    return sent_count

@@ -56,6 +56,26 @@ class AppointmentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.
     def get_queryset(self):
         user = self.request.user
         qs = Appointment.objects.select_related("organization", "service", "worker", "customer")
+        scope = (self.request.query_params.get("scope") or "").strip().lower()
+        org_id = (self.request.query_params.get("organization_id") or "").strip()
+
+        if scope in ("personal", "customer"):
+            return qs.filter(customer=user)
+
+        if scope in ("organization", "org", "org_manager"):
+            if user.is_superuser or user.is_staff or user.role == "admin":
+                org_qs = qs
+            else:
+                org_qs = qs.filter(
+                    Q(organization__owner=user) | Q(organization__members__user=user)
+                )
+            if org_id and org_id.isdigit():
+                org_qs = org_qs.filter(organization_id=int(org_id))
+            return org_qs.distinct()
+
+        if scope == "worker":
+            return qs.filter(worker__user=user).distinct()
+
         if user.is_superuser or user.is_staff or user.role == "admin":
             return qs
         return qs.filter(
@@ -125,3 +145,19 @@ class AppointmentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.
     def history(self, request, pk=None):
         appointment = self.get_object()
         return Response(StatusHistorySerializer(appointment.history.select_related("changed_by"), many=True).data)
+
+    @action(detail=True, methods=["get", "post"])
+    def messages(self, request, pk=None):
+        appointment = self.get_object()
+        if request.method == "GET":
+            msgs = appointment.messages.select_related("sender", "appointment")
+            return Response(AppointmentMessageSerializer(msgs, many=True).data)
+
+        serializer = AppointmentMessageCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        msg = send_appointment_message(
+            appointment.pk,
+            request.user,
+            serializer.validated_data["body"],
+        )
+        return Response(AppointmentMessageSerializer(msg).data, status=status.HTTP_201_CREATED)

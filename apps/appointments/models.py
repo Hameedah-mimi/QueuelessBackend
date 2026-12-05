@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
 from django.db.models import F, Q
@@ -21,6 +23,7 @@ class Appointment(TimeStampedModel):
 
     # snapshots: later price/duration edits must not change history
     price = models.DecimalField(max_digits=10, decimal_places=2)
+    worker_selection_fee = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
     duration_minutes = models.PositiveIntegerField()
 
     cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -29,6 +32,7 @@ class Appointment(TimeStampedModel):
     checked_in_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    reminder_sent_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     class Meta:
         ordering = ["-start_at"]
@@ -54,3 +58,16 @@ class AppointmentStatusHistory(models.Model):
     class Meta:
         ordering = ["created_at", "id"]
         verbose_name_plural = "appointment status history"
+
+
+class AppointmentMessage(models.Model):
+    appointment = models.ForeignKey(Appointment, on_delete=models.CASCADE, related_name="messages")
+    sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_appointment_messages")
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+    def __str__(self):
+        return f"Msg #{self.pk} on Appt #{self.appointment_id}"

@@ -1,14 +1,16 @@
 from rest_framework import serializers
-from .models import Conversation, ChatMessage
+
+from apps.appointments.models import Appointment
+from .models import ChatMessage, Conversation
 
 
 class ChatMessageSerializer(serializers.ModelSerializer):
     sender_name = serializers.CharField(source="sender.full_name", read_only=True)
-    sender_email = serializers.EmailField(source="sender.email", read_only=True)
-    sender_avatar = serializers.SerializerMethodField()
+    body = serializers.CharField(source="text", read_only=True)
+    content = serializers.CharField(source="text", read_only=True)
     is_me = serializers.SerializerMethodField()
     is_mine = serializers.SerializerMethodField()
-    content = serializers.CharField(source="text", read_only=True)
+    is_sender = serializers.SerializerMethodField()
 
     class Meta:
         model = ChatMessage
@@ -17,84 +19,128 @@ class ChatMessageSerializer(serializers.ModelSerializer):
             "conversation",
             "sender",
             "sender_name",
-            "sender_email",
-            "sender_avatar",
             "text",
+            "body",
             "content",
-            "is_read",
+            "attachment_url",
+            "attachment_name",
             "is_me",
             "is_mine",
+            "is_sender",
+            "is_read",
             "created_at",
         )
-        read_only_fields = ("id", "sender", "is_read", "created_at")
+        read_only_fields = fields
 
-    def get_sender_avatar(self, obj):
-        return obj.sender.avatar_url or None
+    def _is_caller(self, obj):
+        request = self.context.get("request")
+        return bool(request and request.user.is_authenticated and obj.sender_id == request.user.id)
 
     def get_is_me(self, obj):
-        request = self.context.get("request")
-        if request and request.user.is_authenticated:
-            return obj.sender_id == request.user.id
-        return False
+        return self._is_caller(obj)
 
     def get_is_mine(self, obj):
-        return self.get_is_me(obj)
+        return self._is_caller(obj)
+
+    def get_is_sender(self, obj):
+        return self._is_caller(obj)
 
 
 class ConversationListSerializer(serializers.ModelSerializer):
-    org_name = serializers.CharField(source="organization.name", read_only=True)
+    organization_id = serializers.IntegerField(read_only=True)
     organization_name = serializers.CharField(source="organization.name", read_only=True)
-    org_logo = serializers.CharField(source="organization.logo_url", read_only=True)
-    customer_name = serializers.CharField(source="customer.full_name", read_only=True)
-    customer_avatar = serializers.SerializerMethodField()
+    customer_id = serializers.IntegerField(read_only=True)
+    customer_name = serializers.SerializerMethodField()
     title = serializers.SerializerMethodField()
+    name = serializers.SerializerMethodField()
+    subtitle = serializers.SerializerMethodField()
+    avatar_url = serializers.SerializerMethodField()
+    is_verified = serializers.SerializerMethodField()
+    is_org_side = serializers.SerializerMethodField()
     last_message = serializers.SerializerMethodField()
-    latest_message = serializers.SerializerMethodField()
+    last_message_text = serializers.SerializerMethodField()
     unread_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
         fields = (
             "id",
-            "organization",
-            "org_name",
+            "organization_id",
             "organization_name",
-            "org_logo",
-            "customer",
+            "customer_id",
             "customer_name",
-            "customer_avatar",
             "title",
+            "name",
+            "subtitle",
+            "avatar_url",
+            "is_verified",
+            "is_org_side",
             "last_message",
+            "last_message_text",
             "last_message_at",
-            "latest_message",
             "unread_count",
         )
-        read_only_fields = fields
+
+    def _is_org_view(self, obj):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+        scope = (request.query_params.get("scope") or "").strip().lower()
+        if scope in ("personal", "customer"):
+            return False
+        if scope in ("organization", "org", "org_manager"):
+            return True
+        return obj.customer_id != request.user.id
+
+    def get_is_org_side(self, obj):
+        return self._is_org_view(obj)
+
+    def get_customer_name(self, obj):
+        return obj.customer.full_name or obj.customer.email
 
     def get_title(self, obj):
-        request = self.context.get("request")
-        if request and request.user.is_authenticated and obj.customer_id != request.user.id:
-            return obj.customer.full_name or obj.customer.email
-        return obj.organization.name
+        return self.get_customer_name(obj) if self._is_org_view(obj) else obj.organization.name
 
-    def get_customer_avatar(self, obj):
-        return obj.customer.avatar_url or None
+    def get_name(self, obj):
+        return self.get_title(obj)
+
+    def get_subtitle(self, obj):
+        if self._is_org_view(obj):
+            booked = Appointment.objects.filter(
+                organization_id=obj.organization_id,
+                customer_id=obj.customer_id,
+            ).exists()
+            return "Booked Client" if booked else "Profile Inquiry"
+        return obj.organization.category.name if obj.organization.category else "QueueLess Partner"
+
+    def get_avatar_url(self, obj):
+        if self._is_org_view(obj):
+            return getattr(obj.customer, "avatar_url", "") or ""
+        return obj.organization.logo_url or obj.organization.cover_url or ""
+
+    def get_is_verified(self, obj):
+        if self._is_org_view(obj):
+            return Appointment.objects.filter(
+                organization_id=obj.organization_id,
+                customer_id=obj.customer_id,
+            ).exists()
+        return obj.organization.is_verified
+
+    def _last_msg(self, obj):
+        return obj.messages.order_by("-created_at", "-id").first()
+
+    def get_last_message_text(self, obj):
+        msg = self._last_msg(obj)
+        if not msg:
+            return ""
+        if msg.text:
+            return msg.text
+        if msg.attachment_name or msg.attachment_url:
+            return f"Attachment: {msg.attachment_name or 'File'}"
+        return ""
 
     def get_last_message(self, obj):
-        last_msg = obj.messages.order_by("-created_at").first()
-        return last_msg.text if last_msg else ""
-
-    def get_latest_message(self, obj):
-        last_msg = obj.messages.order_by("-created_at").first()
-        if last_msg:
-            request = self.context.get("request")
-            user_id = request.user.id if request and request.user.is_authenticated else None
-            return {
-                "text": last_msg.text,
-                "created_at": last_msg.created_at,
-                "is_me": last_msg.sender_id == user_id,
-            }
-        return None
+        return self.get_last_message_text(obj)
 
     def get_unread_count(self, obj):
         request = self.context.get("request")

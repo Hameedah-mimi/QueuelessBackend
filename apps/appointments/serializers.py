@@ -7,7 +7,7 @@ from rest_framework import serializers
 from apps.organizations.models import Organization, Service, Worker
 
 from . import state
-from .models import Appointment, AppointmentStatusHistory
+from .models import Appointment, AppointmentMessage, AppointmentStatusHistory
 from .services import resolve_role
 
 User = get_user_model()
@@ -86,6 +86,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
             "status",
             "notes",
             "price",
+            "worker_selection_fee",
             "duration_minutes",
             "duration",
             "cancel_reason",
@@ -161,3 +162,20 @@ class StatusHistorySerializer(serializers.ModelSerializer):
     class Meta:
         model = AppointmentStatusHistory
         fields = ("id", "from_status", "to_status", "changed_by", "note", "created_at")
+
+
+class AppointmentMessageSerializer(serializers.ModelSerializer):
+    sender_name = serializers.CharField(source="sender.full_name", read_only=True)
+    sender_role = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AppointmentMessage
+        fields = ("id", "appointment", "sender", "sender_name", "sender_role", "body", "created_at")
+        read_only_fields = fields
+
+    def get_sender_role(self, obj):
+        return "customer" if obj.sender_id == obj.appointment.customer_id else "provider"
+
+
+class AppointmentMessageCreateSerializer(serializers.Serializer):
+    body = serializers.CharField(max_length=2000, trim_whitespace=True)

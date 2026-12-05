@@ -331,7 +331,8 @@ class OrganizationListSerializer(serializers.ModelSerializer):
             "is_verified",
             "starting_price",
             "accepts_walk_ins",
-            "is_favourite",
+            "is_favourite",  
+            "worker_selection_fee",
         )
 
     def get_is_favourite(self, obj):
@@ -416,6 +417,7 @@ class OrganizationManageSerializer(serializers.ModelSerializer):
             "slot_step_minutes",
             "auto_confirm",
             "accepts_walk_ins",
+            "worker_selection_fee",
             "is_published",
             "verification_status",
             "rating_avg",

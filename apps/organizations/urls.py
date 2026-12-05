@@ -25,4 +25,5 @@ urlpatterns = list(router.urls) + [
     path("chat/conversations/start/", chat_views.StartConversationView.as_view(), name="chat-start"),
     path("chat/conversations/<int:pk>/messages/", chat_views.ConversationMessagesView.as_view(), name="chat-messages"),
     path("chat/conversations/<int:pk>/send/", chat_views.SendMessageView.as_view(), name="chat-send"),
+    path("chat/booked-customers/", chat_views.BookedCustomersView.as_view(), name="chat-booked-customers"),
 ]
