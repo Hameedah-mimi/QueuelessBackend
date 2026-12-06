@@ -8,6 +8,7 @@ User = get_user_model()
 
 
 class UserSerializer(serializers.ModelSerializer):
+    role = serializers.SerializerMethodField()
     is_approved = serializers.SerializerMethodField()
     organizations = serializers.SerializerMethodField()
     memberships = serializers.SerializerMethodField()
@@ -21,6 +22,8 @@ class UserSerializer(serializers.ModelSerializer):
             "full_name",
             "phone",
             "role",
+            "is_staff",
+            "is_superuser",
             "avatar_url",
             "avatar",
             "is_approved",
@@ -32,11 +35,18 @@ class UserSerializer(serializers.ModelSerializer):
             "id",
             "email",
             "role",
+            "is_staff",
+            "is_superuser",
             "is_approved",
             "organizations",
             "memberships",
             "created_at",
         )
+
+    def get_role(self, obj):
+        if obj.is_superuser or obj.is_staff or getattr(obj, "role", "") == "admin":
+            return "admin"
+        return getattr(obj, "role", "customer") or "customer"
 
     def update(self, instance, validated_data):
         avatar_file = validated_data.pop("avatar", None)
