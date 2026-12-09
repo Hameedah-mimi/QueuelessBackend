@@ -2,7 +2,7 @@ import os
 import sys
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -87,17 +87,19 @@ TEMPLATES = [
 database_url = os.environ.get("DATABASE_URL", "").strip()
 if database_url:
     parsed_db = urlparse(database_url)
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": parsed_db.path.lstrip("/"),
-            "USER": parsed_db.username or "",
-            "PASSWORD": parsed_db.password or "",
-            "HOST": parsed_db.hostname or "",
-            "PORT": str(parsed_db.port or 5432),
-            "CONN_MAX_AGE": 60,
-        }
+    sslmode = parse_qs(parsed_db.query).get("sslmode", [None])[0]
+    db_config = {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": parsed_db.path.lstrip("/"),
+        "USER": parsed_db.username or "",
+        "PASSWORD": parsed_db.password or "",
+        "HOST": parsed_db.hostname or "",
+        "PORT": str(parsed_db.port or 5432),
+        "CONN_MAX_AGE": 60,
     }
+    if sslmode:
+        db_config["OPTIONS"] = {"sslmode": sslmode}
+    DATABASES = {"default": db_config}
 elif os.environ.get("DJANGO_DB", "postgres").lower() == "sqlite":
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 else:

@@ -23,3 +23,12 @@ def send_welcome_notification(sender, instance, created, **kwargs):
         ),
         {"type": "welcome"},
     )
+
+
+@receiver(post_save, sender=settings.AUTH_USER_MODEL)
+def send_welcome_notification(sender, instance, created, **kwargs):
+    if kwargs.get("raw") or not created or getattr(settings, "TESTING", False):
+        return
+    if not getattr(instance, "email", ""):
+        return
+    ...
