@@ -1,6 +1,6 @@
+import importlib
 import os
 import uuid
-
 from django.conf import settings
 from django.core.files.storage import default_storage
 from django.db.models import Q
@@ -19,7 +19,27 @@ from .models import (
 
 
 def save_uploaded_image(image_file, folder, request=None):
-    """Save an uploaded image to MEDIA_ROOT and return a full URL."""
+    """Upload to Cloudinary when configured, otherwise save to MEDIA_ROOT."""
+    cloudinary_url = os.environ.get("CLOUDINARY_URL", "").strip()
+    if cloudinary_url:
+        from urllib.parse import urlparse
+        import cloudinary
+        import cloudinary.uploader
+
+        parsed = urlparse(cloudinary_url)
+        cloudinary.config(
+            cloud_name=parsed.hostname,
+            api_key=parsed.username,
+            api_secret=parsed.password,
+            secure=True,
+        )
+        result = cloudinary.uploader.upload(
+            image_file,
+            folder=f"queueless/{folder}",
+            resource_type="auto",
+        )
+        return result["secure_url"]
+
     ext = os.path.splitext(image_file.name)[1].lower() or ".jpg"
     filename = f"{folder}/{uuid.uuid4().hex}{ext}"
     saved_path = default_storage.save(filename, image_file)
